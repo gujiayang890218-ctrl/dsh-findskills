@@ -6,9 +6,9 @@
  * page) and keeps the same page available as a right Sidebar tab. The page is a
  * keyword search over the ClawHub mirror and GitHub (through the host half's
  * same-origin route), a card list with name, source, description and download
- * count, an expandable detail area, and a "use" action that writes the skill
- * name back into the conversation composer through the standard `inputActions`
- * prop (with a clipboard fallback where no session-scoped prop is provided).
+ * count, an expandable detail area, and a one-click "install" action that
+ * downloads the skill into the per-user skills directory through the host
+ * half's same-origin route (the card then shows an installed state).
  */
 window.__ModuleLoader__.load({
   id: 'dsh-findskills',
@@ -67,22 +67,16 @@ window.__ModuleLoader__.load({
       'card.version': '版本',
       'card.updated': '更新时间',
       'card.tags': '标签',
-      'card.use': '选用',
-      'card.useHint': '已复制「{name}」到剪贴板。技能不会自动安装——回到对话，把名字发给我（说“安装 {name}”），我来装。',
       'card.install': '安装',
       'card.installing': '安装中…',
-      'card.installed': '已安装到技能目录',
+      'card.installed': '已安装',
       'card.installRetry': '安装失败，重试',
       'notice.installed': '已安装「{name}」到 {dir}。新开会话后它就会出现在可用技能列表里。',
       'notice.installFailed': '安装「{name}」失败：{message}',
       'notice.alreadyInstalled': '「{name}」已经安装过了。',
       'card.expand': '展开详情',
       'card.collapse': '收起详情',
-      'notice.inserted': '已把「{name}」写入对话输入框。',
-      'notice.copied': '已复制技能名「{name}」，可直接粘贴到对话。',
-      'notice.copyFailed': '没能写入输入框；请手动输入技能名「{name}」。',
       'panel.label': '技能搜索',
-      'insert.template': '使用技能 {name}（{source}）继续处理：',
     }
 
     const en = {
@@ -118,22 +112,16 @@ window.__ModuleLoader__.load({
       'card.version': 'Version',
       'card.updated': 'Updated',
       'card.tags': 'Tags',
-      'card.use': 'Use',
-      'card.useHint': 'Copied “{name}” to the clipboard. Skills are not auto-installed — send the name in the chat (say “install {name}”) and the agent will install it.',
       'card.install': 'Install',
       'card.installing': 'Installing…',
-      'card.installed': 'Installed to the skills directory',
+      'card.installed': 'Installed',
       'card.installRetry': 'Failed, retry',
       'notice.installed': 'Installed “{name}” into {dir}. It will appear in the skills list in a new session.',
       'notice.installFailed': 'Failed to install “{name}”: {message}',
       'notice.alreadyInstalled': '“{name}” is already installed.',
       'card.expand': 'Show details',
       'card.collapse': 'Hide details',
-      'notice.inserted': 'Wrote “{name}” into the conversation input.',
-      'notice.copied': 'Copied “{name}”; paste it into the conversation.',
-      'notice.copyFailed': 'Could not write to the input; type “{name}” manually.',
       'panel.label': 'Skill Search',
-      'insert.template': 'Use the skill {name} ({source}) to continue:',
     }
 
     const css = `
@@ -173,14 +161,11 @@ window.__ModuleLoader__.load({
 .dsh-skill-search-value{min-width:0;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;white-space:pre-wrap}
 .dsh-skill-search-tags{display:flex;flex-wrap:wrap;gap:4px}
 .dsh-skill-search-tag{padding:0 6px;color:var(--dsw-alias-label-tertiary);background:var(--dsw-alias-bg-layer-1);border-radius:999px;font-size:var(--dsw-font-xxxs-11,11px);line-height:16px}
-.dsh-skill-search-use{padding:4px 14px;font:inherit;font-weight:600;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-label-quaternary);border-radius:var(--dsw-radius-sm,8px);cursor:pointer}
-.dsh-skill-search-use:hover{background:var(--dsw-alias-interactive-bg-hover)}
-.dsh-skill-search-used{margin:0;padding:6px 10px;font-size:var(--dsw-font-xxs-12,12px);line-height:1.5;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-left:3px solid var(--dsw-alias-label-secondary);border-radius:var(--dsw-radius-sm,8px)}
 .dsh-skill-search-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:2px}
 .dsh-skill-search-install{padding:4px 14px;font:inherit;font-weight:600;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm,8px);cursor:pointer}
 .dsh-skill-search-install:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .dsh-skill-search-install:disabled{cursor:default;color:var(--dsw-alias-label-quaternary)}
-.dsh-skill-search-installed{margin:0;padding:6px 10px;font-size:var(--dsw-font-xxs-12,12px);color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-left:3px solid var(--dsw-alias-state-success-primary);border-radius:var(--dsw-radius-sm,8px)}
+.dsh-skill-search-installed{margin:0;padding:6px 10px;font-size:var(--dsw-font-xxs-12,12px);font-weight:600;color:#fff;background:var(--dsw-alias-state-success-primary);border:1px solid var(--dsw-alias-state-success-primary);border-radius:var(--dsw-radius-sm,8px)}
 .dsh-skill-search-install-error{margin:4px 0 0;font-size:var(--dsw-font-xxs-12,12px);color:var(--dsw-alias-state-error-primary)}
 `
 
@@ -283,36 +268,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /**
-     * Copy text to the clipboard when the page allows it.
-     * @param value - text to copy.
-     * @returns whether the copy succeeded.
-     */
-    async function copyText(value) {
-      if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
-        try {
-          await navigator.clipboard.writeText(value)
-          return true
-        } catch (_copyFailed) {
-          // Fall through to the execCommand path below.
-        }
-      }
-      try {
-        const area = document.createElement('textarea')
-        area.value = value
-        area.setAttribute('readonly', '')
-        area.style.position = 'fixed'
-        area.style.opacity = '0'
-        document.body.appendChild(area)
-        area.select()
-        const ok = document.execCommand('copy')
-        area.remove()
-        return ok
-      } catch (_fallbackFailed) {
-        return false
-      }
-    }
-
     /** One labelled detail row. */
     function DetailRow(props) {
       return h('div', { className: 'dsh-skill-search-row' },
@@ -324,7 +279,7 @@ window.__ModuleLoader__.load({
     /** One skill card: collapsed summary plus, when open, its detail area. */
     function SkillCard(props) {
       const {
-        t, item, open, onToggle, onUse, used,
+        t, item, open, onToggle,
         onInstall, installing, installed, installError,
       } = props
       const label = sourceLabel(t, item.source)
@@ -371,13 +326,6 @@ window.__ModuleLoader__.load({
               }, tag))),
           ),
           h('div', { className: 'dsh-skill-search-actions' },
-            used === true
-              ? h('p', { className: 'dsh-skill-search-used', role: 'status' },
-                fill(t('card.useHint'), { name: item.name }))
-              : h('button', {
-                type: 'button', className: 'dsh-skill-search-use',
-                onClick: () => onUse(item),
-              }, t('card.use')),
             installed === true
               ? h('p', { className: 'dsh-skill-search-installed', role: 'status' }, t('card.installed'))
               : h('button', {
@@ -399,11 +347,9 @@ window.__ModuleLoader__.load({
     /** The panel body mounted in the tab. */
     function SkillSearchBody(props) {
       const t = pickTranslator(props)
-      const inputActions = props.inputActions
       const [text, setText] = React.useState('')
       const [filter, setFilter] = React.useState('all')
       const [openId, setOpenId] = React.useState(null)
-      const [used, setUsed] = React.useState(() => new Set())
       const [installing, setInstalling] = React.useState(() => new Set())
       const [installed, setInstalled] = React.useState(() => new Set())
       const [installErrors, setInstallErrors] = React.useState(() => new Map())
@@ -493,36 +439,6 @@ window.__ModuleLoader__.load({
         const timer = setTimeout(() => setNotice(null), NOTICE_TIMEOUT_MS)
         return () => clearTimeout(timer)
       }, [notice])
-
-      const use = React.useCallback((item) => {
-        const label = sourceLabel(tRef.current, item.source)
-        const payload = fill(tRef.current('insert.template'), { name: item.name, source: label })
-        const markUsed = () => setUsed(previous => {
-          const next = new Set(previous)
-          next.add(item.id)
-          return next
-        })
-        const actions = inputActions
-        if (actions !== undefined && actions !== null
-          && typeof actions.captureInsertion === 'function' && typeof actions.insertText === 'function') {
-          try {
-            const span = actions.captureInsertion()
-            if (actions.insertText(payload, span) === true) {
-              markUsed()
-              setNotice(fill(tRef.current('notice.inserted'), { name: item.name }))
-              return
-            }
-          } catch (_insertUnavailable) {
-            // Fall through to the clipboard path below.
-          }
-        }
-        void copyText(item.name).then((copied) => {
-          if (copied) markUsed()
-          setNotice(copied
-            ? fill(tRef.current('notice.copied'), { name: item.name })
-            : fill(tRef.current('notice.copyFailed'), { name: item.name }))
-        })
-      }, [inputActions])
 
       const install = React.useCallback((item) => {
         if (installing.has(item.id) || installed.has(item.id)) return
@@ -662,8 +578,6 @@ window.__ModuleLoader__.load({
             item,
             open: openId === item.id,
             onToggle: () => setOpenId(current => current === item.id ? null : item.id),
-            onUse: use,
-            used: used.has(item.id),
             onInstall: install,
             installing: installing.has(item.id),
             installed: installed.has(item.id),
