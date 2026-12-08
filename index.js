@@ -8,7 +8,7 @@
  * there. It keeps no state beyond a short-lived response cache.
  */
 
-import { mkdir, writeFile, stat } from 'node:fs/promises'
+import { mkdir, writeFile, stat, readdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 
@@ -29,6 +29,9 @@ const SKILLHUB_API = 'https://api.skillhub.cn/api/v1'
 
 /** Same-origin route the client half calls to install a skill. */
 const INSTALL_ROUTE = '/dsh-skill-search/install'
+
+/** Same-origin route the client half polls for the installed-id list. */
+const INSTALLED_ROUTE = '/dsh-skill-search/installed'
 
 /** Installation limits: one pass may not flood the disk or stall for hours. */
 const INSTALL_FILE_LIMIT = 300
@@ -76,6 +79,10 @@ export function apply(ctx) {
   ctx.effect(
     () => ctx.webServer.register({ kind: 'exact', path: INSTALL_ROUTE, handler: createInstallHandler() }),
     'dsh-skill-search: install route',
+  )
+  ctx.effect(
+    () => ctx.webServer.register({ kind: 'exact', path: INSTALLED_ROUTE, resource: createInstalledResource() }),
+    'dsh-skill-search: installed route',
   )
 }
 
@@ -388,6 +395,47 @@ class AlreadyInstalledError extends Error {}
  */
 function skillsDirectory() {
   return path.join(homedir(), '.dsh', 'skills')
+}
+
+/** Build the installed-list route's `resource` handler. */
+function createInstalledResource() {
+  return async (request) => {
+    if (!isSameOrigin(request)) {
+      return jsonResponse(403, { error: { code: 'forbidden', message: 'Cross-origin requests are not accepted.' } })
+    }
+    return jsonResponse(200, { installed: await listInstalledIds() })
+  }
+}
+
+/**
+ * Map the skills directory to installed ids. Each `_meta.json` written by the
+ * install path records its source: `skillhub` → `clawhub:<slug>`,
+ * `github` → `github:<owner/repo>`.
+ * @returns sorted, de-duplicated ids.
+ */
+async function listInstalledIds() {
+  const ids = new Set()
+  try {
+    const entries = await readdir(skillsDirectory(), { withFileTypes: true })
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      try {
+        const raw = await readFile(path.join(skillsDirectory(), entry.name, '_meta.json'), 'utf8')
+        const meta = JSON.parse(raw)
+        if (meta === null || typeof meta !== 'object') continue
+        if (meta.source === 'github' && typeof meta.owner === 'string' && typeof meta.repo === 'string') {
+          ids.add(`github:${meta.owner}/${meta.repo}`)
+        } else if (typeof meta.slug === 'string' && meta.slug !== '') {
+          ids.add(`clawhub:${meta.slug}`)
+        }
+      } catch (_unreadableMeta) {
+        /* Not installed by this plugin; skip. */
+      }
+    }
+  } catch (_missingSkillsDirectory) {
+    /* No skills directory yet: nothing is installed. */
+  }
+  return Array.from(ids).sort()
 }
 
 /** Build the install route's node:http `handler`. */

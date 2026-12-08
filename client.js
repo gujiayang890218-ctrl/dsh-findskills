@@ -31,6 +31,10 @@ window.__ModuleLoader__.load({
     const INSTALL_ROUTE = '/dsh-skill-search/install'
     const SEARCH_DEBOUNCE_MS = 380
     const NOTICE_TIMEOUT_MS = 5000
+    /** Installed skill ids survive panel remounts under this localStorage key. */
+    const INSTALLED_STORAGE_KEY = 'dsh.skill-search.v1.installed'
+    /** Must match the host half's installed-list route (added in a later build). */
+    const INSTALLED_ROUTE = '/dsh-skill-search/installed'
     /** Right Sidebar layouts persist under this localStorage prefix. */
     const LAYOUT_KEY_PREFIX = 'dsh.sidebar-right.v1.'
 
@@ -195,6 +199,20 @@ window.__ModuleLoader__.load({
       })
     }
 
+    /**
+     * Read the persisted installed-id list; malformed data falls back to [].
+     * @returns string ids.
+     */
+    function readInstalledIds() {
+      try {
+        const raw = window.localStorage.getItem(INSTALLED_STORAGE_KEY)
+        const parsed = raw === null ? null : JSON.parse(raw)
+        return Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string') : []
+      } catch (_storageUnavailable) {
+        return []
+      }
+    }
+
     /** Current interface language, refreshed by `apply` from the locale service. */
     let currentLanguage = () => 'zh'
 
@@ -351,7 +369,7 @@ window.__ModuleLoader__.load({
       const [filter, setFilter] = React.useState('all')
       const [openId, setOpenId] = React.useState(null)
       const [installing, setInstalling] = React.useState(() => new Set())
-      const [installed, setInstalled] = React.useState(() => new Set())
+      const [installed, setInstalled] = React.useState(() => new Set(readInstalledIds()))
       const [installErrors, setInstallErrors] = React.useState(() => new Map())
       const [notice, setNotice] = React.useState(null)
       const [state, setState] = React.useState({ status: 'idle', results: [], errors: [], query: '', message: '' })
@@ -439,6 +457,34 @@ window.__ModuleLoader__.load({
         const timer = setTimeout(() => setNotice(null), NOTICE_TIMEOUT_MS)
         return () => clearTimeout(timer)
       }, [notice])
+
+      React.useEffect(() => {
+        try {
+          window.localStorage.setItem(INSTALLED_STORAGE_KEY, JSON.stringify(Array.from(installed)))
+        } catch (_storageUnavailable) {
+          /* The badge still updates for this mount. */
+        }
+      }, [installed])
+
+      React.useEffect(() => {
+        let disposed = false
+        let url
+        try {
+          url = new URL(INSTALLED_ROUTE, window.location.origin)
+        } catch (_unresolvableRoute) {
+          return undefined
+        }
+        fetch(url.toString(), { headers: { accept: 'application/json' } })
+          .then(async (response) => {
+            if (disposed || !response.ok) return
+            const body = await response.json().catch(() => null)
+            if (disposed) return
+            const list = body !== null && Array.isArray(body.installed) ? body.installed : null
+            if (list !== null) setInstalled(new Set(list))
+          })
+          .catch(() => { /* Older host build: keep the localStorage view. */ })
+        return () => { disposed = true }
+      }, [])
 
       const install = React.useCallback((item) => {
         if (installing.has(item.id) || installed.has(item.id)) return
