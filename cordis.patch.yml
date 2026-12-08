@@ -1,0 +1,3 @@
+- insert:
+    - id: 'dsh-findskills:skill-search'
+      name: 'dsh-findskills'

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 240" width="360" height="240">
+  <rect x="0" y="0" width="360" height="240" fill="#1b1c1f" />
+  <rect x="0" y="0" width="150" height="240" fill="#121316" />
+  <text x="14" y="26" fill="#e7e8ea" font-family="system-ui, sans-serif" font-size="12" font-weight="600">DSH</text>
+  <rect x="12" y="44" width="126" height="18" rx="6" fill="#2a2c31" />
+  <rect x="12" y="70" width="126" height="18" rx="6" fill="#2a2c31" />
+
+  <rect x="150" y="0" width="210" height="240" fill="#232529" />
+  <text x="162" y="24" fill="#e7e8ea" font-family="system-ui, sans-serif" font-size="12" font-weight="600">技能搜索</text>
+  <rect x="162" y="34" width="150" height="24" rx="8" fill="#1b1c1f" stroke="#3a3d44" />
+  <text x="172" y="50" fill="#8a8f98" font-family="system-ui, sans-serif" font-size="10">输入关键词…</text>
+  <rect x="318" y="34" width="30" height="24" rx="8" fill="#31343b" />
+  <text x="327" y="50" fill="#e7e8ea" font-family="system-ui, sans-serif" font-size="9">搜索</text>
+
+  <rect x="162" y="66" width="40" height="16" rx="8" fill="#31343b" />
+  <text x="170" y="78" fill="#e7e8ea" font-family="system-ui, sans-serif" font-size="9">全部</text>
+  <rect x="208" y="66" width="52" height="16" rx="8" fill="none" stroke="#3a3d44" />
+  <text x="216" y="78" fill="#8a8f98" font-family="system-ui, sans-serif" font-size="9">ClawHub</text>
+  <rect x="266" y="66" width="46" height="16" rx="8" fill="none" stroke="#3a3d44" />
+  <text x="274" y="78" fill="#8a8f98" font-family="system-ui, sans-serif" font-size="9">GitHub</text>
+
+  <rect x="162" y="92" width="186" height="62" rx="10" fill="#1b1c1f" stroke="#3a3d44" />
+  <text x="174" y="108" fill="#e7e8ea" font-family="system-ui, sans-serif" font-size="10" font-weight="600">pdf-extractor</text>
+  <rect x="300" y="98" width="38" height="14" rx="7" fill="#31343b" />
+  <text x="306" y="109" fill="#8a8f98" font-family="system-ui, sans-serif" font-size="8">ClawHub</text>
+  <text x="174" y="122" fill="#6f7580" font-family="system-ui, sans-serif" font-size="8">下载量 3,204 ★</text>
+  <text x="174" y="138" fill="#a4a9b2" font-family="system-ui, sans-serif" font-size="8">从 PDF 中抽取文本、表格与图片…</text>
+
+  <rect x="162" y="162" width="186" height="62" rx="10" fill="#1b1c1f" stroke="#3a3d44" />
+  <text x="174" y="178" fill="#e7e8ea" font-family="system-ui, sans-serif" font-size="10" font-weight="600">obsidian-skill</text>
+  <rect x="300" y="168" width="38" height="14" rx="7" fill="#31343b" />
+  <text x="307" y="179" fill="#8a8f98" font-family="system-ui, sans-serif" font-size="8">GitHub</text>
+  <text x="174" y="192" fill="#6f7580" font-family="system-ui, sans-serif" font-size="8">★ 812 · 2026-11-02</text>
+  <text x="174" y="208" fill="#a4a9b2" font-family="system-ui, sans-serif" font-size="8">在 Obsidian 仓库中检索与写入笔记…</text>
+  <rect x="162" y="230" width="44" height="0" fill="#000" />
+  <rect x="276" y="232" width="72" height="20" rx="8" fill="#31343b" />
+  <text x="288" y="245" fill="#e7e8ea" font-family="system-ui, sans-serif" font-size="9">选用</text>
+</svg>
