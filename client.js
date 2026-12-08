@@ -40,6 +40,7 @@ window.__ModuleLoader__.load({
       'search.aria': '技能关键词',
       'search.placeholder': '输入关键词，搜索 ClawHub 与 GitHub 上的技能',
       'search.action': '搜索',
+      'search.emptyHint': '请先输入关键词，再点搜索；其实边输入就会边自动搜索。',
       'filter.aria': '按来源筛选',
       'filter.all': '全部',
       'source.clawhub': 'ClawHub',
@@ -82,6 +83,7 @@ window.__ModuleLoader__.load({
       'search.aria': 'Skill keyword',
       'search.placeholder': 'Search skills on ClawHub and GitHub',
       'search.action': 'Search',
+      'search.emptyHint': 'Type a keyword first, or just keep typing — search runs automatically.',
       'filter.aria': 'Filter by source',
       'filter.all': 'All',
       'source.clawhub': 'ClawHub',
@@ -464,7 +466,7 @@ window.__ModuleLoader__.load({
           onSubmit: (event) => {
             event.preventDefault()
             const query = text.trim()
-            if (query === '') return
+            if (query === '') { setNotice(t('search.emptyHint')); return }
             if (timerRef.current !== undefined) clearTimeout(timerRef.current)
             void runSearch(query)
           },
@@ -482,7 +484,7 @@ window.__ModuleLoader__.load({
           h('button', {
             className: 'dsh-skill-search-button',
             type: 'submit',
-            disabled: text.trim() === '' || state.status === 'loading',
+            disabled: state.status === 'loading',
           }, t('search.action')),
         ),
         h('div', { className: 'dsh-skill-search-filters', role: 'group', 'aria-label': t('filter.aria') },
