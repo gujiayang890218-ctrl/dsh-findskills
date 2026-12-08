@@ -66,6 +66,7 @@ window.__ModuleLoader__.load({
       'card.updated': '更新时间',
       'card.tags': '标签',
       'card.use': '选用',
+      'card.useHint': '已复制「{name}」到剪贴板。技能不会自动安装——回到对话，把名字发给我（说“安装 {name}”），我来装。',
       'card.expand': '展开详情',
       'card.collapse': '收起详情',
       'notice.inserted': '已把「{name}」写入对话输入框。',
@@ -109,6 +110,7 @@ window.__ModuleLoader__.load({
       'card.updated': 'Updated',
       'card.tags': 'Tags',
       'card.use': 'Use',
+      'card.useHint': 'Copied “{name}” to the clipboard. Skills are not auto-installed — send the name in the chat (say “install {name}”) and the agent will install it.',
       'card.expand': 'Show details',
       'card.collapse': 'Hide details',
       'notice.inserted': 'Wrote “{name}” into the conversation input.',
@@ -157,6 +159,7 @@ window.__ModuleLoader__.load({
 .dsh-skill-search-tag{padding:0 6px;color:var(--dsw-alias-label-tertiary);background:var(--dsw-alias-bg-layer-1);border-radius:999px;font-size:var(--dsw-font-xxxs-11,11px);line-height:16px}
 .dsh-skill-search-use{align-self:flex-start;margin-top:2px;padding:4px 14px;font:inherit;font-weight:600;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-label-quaternary);border-radius:var(--dsw-radius-sm,8px);cursor:pointer}
 .dsh-skill-search-use:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-skill-search-used{margin:4px 0 0;padding:6px 10px;font-size:var(--dsw-font-xxs-12,12px);line-height:1.5;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-left:3px solid var(--dsw-alias-label-secondary);border-radius:var(--dsw-radius-sm,8px)}
 `
 
     /** Guide glyph drawn beside the guide entry's title. */
@@ -264,11 +267,26 @@ window.__ModuleLoader__.load({
      * @returns whether the copy succeeded.
      */
     async function copyText(value) {
-      if (typeof navigator === 'undefined' || navigator.clipboard === undefined) return false
+      if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
+        try {
+          await navigator.clipboard.writeText(value)
+          return true
+        } catch (_copyFailed) {
+          // Fall through to the execCommand path below.
+        }
+      }
       try {
-        await navigator.clipboard.writeText(value)
-        return true
-      } catch (_copyFailed) {
+        const area = document.createElement('textarea')
+        area.value = value
+        area.setAttribute('readonly', '')
+        area.style.position = 'fixed'
+        area.style.opacity = '0'
+        document.body.appendChild(area)
+        area.select()
+        const ok = document.execCommand('copy')
+        area.remove()
+        return ok
+      } catch (_fallbackFailed) {
         return false
       }
     }
@@ -283,7 +301,7 @@ window.__ModuleLoader__.load({
 
     /** One skill card: collapsed summary plus, when open, its detail area. */
     function SkillCard(props) {
-      const { t, item, open, onToggle, onUse } = props
+      const { t, item, open, onToggle, onUse, used } = props
       const label = sourceLabel(t, item.source)
       const tags = Array.isArray(item.tags) ? item.tags : []
       const downloadTitle = item.downloadsMetric === 'stars'
@@ -327,10 +345,13 @@ window.__ModuleLoader__.load({
                 key: `${tag}:${index}`,
               }, tag))),
           ),
-          h('button', {
-            type: 'button', className: 'dsh-skill-search-use',
-            onClick: () => onUse(item),
-          }, t('card.use')),
+          used === true
+            ? h('p', { className: 'dsh-skill-search-used', role: 'status' },
+              fill(t('card.useHint'), { name: item.name }))
+            : h('button', {
+              type: 'button', className: 'dsh-skill-search-use',
+              onClick: () => onUse(item),
+            }, t('card.use')),
         ) : null,
       )
     }
@@ -342,6 +363,7 @@ window.__ModuleLoader__.load({
       const [text, setText] = React.useState('')
       const [filter, setFilter] = React.useState('all')
       const [openId, setOpenId] = React.useState(null)
+      const [used, setUsed] = React.useState(() => new Set())
       const [notice, setNotice] = React.useState(null)
       const [state, setState] = React.useState({ status: 'idle', results: [], errors: [], query: '', message: '' })
       const requestSeq = React.useRef(0)
@@ -432,12 +454,18 @@ window.__ModuleLoader__.load({
       const use = React.useCallback((item) => {
         const label = sourceLabel(tRef.current, item.source)
         const payload = fill(tRef.current('insert.template'), { name: item.name, source: label })
+        const markUsed = () => setUsed(previous => {
+          const next = new Set(previous)
+          next.add(item.id)
+          return next
+        })
         const actions = inputActions
         if (actions !== undefined && actions !== null
           && typeof actions.captureInsertion === 'function' && typeof actions.insertText === 'function') {
           try {
             const span = actions.captureInsertion()
             if (actions.insertText(payload, span) === true) {
+              markUsed()
               setNotice(fill(tRef.current('notice.inserted'), { name: item.name }))
               return
             }
@@ -446,6 +474,7 @@ window.__ModuleLoader__.load({
           }
         }
         void copyText(item.name).then((copied) => {
+          if (copied) markUsed()
           setNotice(copied
             ? fill(tRef.current('notice.copied'), { name: item.name })
             : fill(tRef.current('notice.copyFailed'), { name: item.name }))
@@ -527,6 +556,7 @@ window.__ModuleLoader__.load({
             open: openId === item.id,
             onToggle: () => setOpenId(current => current === item.id ? null : item.id),
             onUse: use,
+            used: used.has(item.id),
           })),
         ),
       )
