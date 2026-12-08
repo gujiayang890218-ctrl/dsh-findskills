@@ -9,6 +9,8 @@
  */
 
 import { mkdir, writeFile, stat, readdir, readFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { homedir } from 'node:os'
 import path from 'node:path'
 
@@ -38,6 +40,9 @@ const INSTALL_FILE_LIMIT = 300
 const INSTALL_FILE_BYTES = 512 * 1024
 const INSTALL_TOTAL_BYTES = 24 * 1024 * 1024
 const INSTALL_TIMEOUT_MS = 30000
+
+/** Dependency installs (npm/pip) get a separate, longer budget. */
+const DEP_INSTALL_TIMEOUT_MS = 180000
 
 /** Per-source result caps; the panel renders one list of cards. */
 const MIRROR_RESULT_LIMIT = 12
@@ -589,7 +594,8 @@ async function installFromMirror(slug) {
     const installedAt = Date.now()
     await writeFile(path.join(target, '_meta.json'), `${JSON.stringify({ slug, installedAt, source: 'skillhub' }, null, 2)}\n`)
     await writeFile(path.join(target, '_skillhub_meta.json'), `${JSON.stringify({ slug, name: displayName, installedAt, source: 'skillhub' }, null, 2)}\n`)
-    return jsonResponse(200, { ok: true, source: 'clawhub', name: slug, dir: target, files: entries.length })
+    const dependencies = await installDependencies(target)
+    return jsonResponse(200, { ok: true, source: 'clawhub', name: slug, dir: target, files: entries.length, dependencies })
   } catch (error) {
     if (error instanceof AlreadyInstalledError) {
       return jsonResponse(409, { error: { code: 'already_installed', message: error.message } })
@@ -636,7 +642,8 @@ async function installFromGitHub(owner, repo) {
     const target = await writeSkillDir(dirName, entries)
     const installedAt = Date.now()
     await writeFile(path.join(target, '_meta.json'), `${JSON.stringify({ source: 'github', owner, repo, branch, installedAt }, null, 2)}\n`)
-    return jsonResponse(200, { ok: true, source: 'github', name: dirName, dir: target, files: entries.length })
+    const dependencies = await installDependencies(target)
+    return jsonResponse(200, { ok: true, source: 'github', name: dirName, dir: target, files: entries.length, dependencies })
   } catch (error) {
     if (error instanceof AlreadyInstalledError) {
       return jsonResponse(409, { error: { code: 'already_installed', message: error.message } })
@@ -667,6 +674,64 @@ async function writeSkillDir(name, entries) {
     await writeFile(destination, entry.bytes)
   }
   return target
+}
+
+/**
+ * Install a freshly written skill's dependency libraries when it declares
+ * them: `package.json` → `npm install`, otherwise `requirements.txt` →
+ * `python -m pip install -r requirements.txt`. Failures are reported, never
+ * thrown: the skill files themselves are already in place.
+ * @param target - the skill directory just written.
+ * @returns a report object for the install response.
+ */
+async function installDependencies(target) {
+  try {
+    await stat(path.join(target, 'package.json'))
+  } catch (_noPackageJson) {
+    try {
+      await stat(path.join(target, 'requirements.txt'))
+    } catch (_noRequirements) {
+      return { status: 'skipped', manager: null, message: '' }
+    }
+    return runCommand('python -m pip install -r requirements.txt', target, 'pip')
+  }
+  return runCommand('npm install --no-audit --no-fund', target, 'npm')
+}
+
+/**
+ * Run a dependency installer inside the skill directory with a hard timeout.
+ * Windows runs the command through `cmd /d /s /c` so `.cmd` shims (npm) and
+ * PATH/PATHEXT resolution work; other platforms use `/bin/sh -c`. `python`
+ * falls back to the `py` launcher when it is not on PATH.
+ * @param commandLine - full shell command line.
+ * @param cwd - the skill directory.
+ * @param manager - report label.
+ * @returns a report object.
+ */
+async function runCommand(commandLine, cwd, manager) {
+  const shell = process.platform === 'win32'
+    ? { file: process.env.ComSpec ?? 'cmd.exe', prefix: ['/d', '/s', '/c'] }
+    : { file: '/bin/sh', prefix: ['-c'] }
+  let lastError = null
+  for (const line of [commandLine].concat(
+    commandLine.startsWith('python ') ? ['py' + commandLine.slice('python'.length)] : [])) {
+    try {
+      await promisify(execFile)(shell.file, [...shell.prefix, line], {
+        cwd,
+        timeout: DEP_INSTALL_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 1024 * 1024,
+      })
+      return { status: 'installed', manager, message: '' }
+    } catch (error) {
+      lastError = error
+      if (error === null || typeof error !== 'object' || error.code !== 'ENOENT') break
+    }
+  }
+  const reason = lastError !== null && typeof lastError === 'object' && typeof lastError.message === 'string'
+    ? lastError.message
+    : String(lastError)
+  return { status: 'failed', manager, message: reason.slice(0, 200) }
 }
 
 /**

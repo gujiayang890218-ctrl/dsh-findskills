@@ -76,6 +76,8 @@ window.__ModuleLoader__.load({
       'card.installed': '已安装',
       'card.installRetry': '安装失败，重试',
       'notice.installed': '已安装「{name}」到 {dir}。新开会话后它就会出现在可用技能列表里。',
+      'notice.installedDeps': '「{name}」已安装，依赖库也一并装好了。',
+      'notice.installedDepsFailed': '「{name}」已安装，但依赖库安装失败：{message}',
       'notice.installFailed': '安装「{name}」失败：{message}',
       'notice.alreadyInstalled': '「{name}」已经安装过了。',
       'card.expand': '展开详情',
@@ -121,6 +123,8 @@ window.__ModuleLoader__.load({
       'card.installed': 'Installed',
       'card.installRetry': 'Failed, retry',
       'notice.installed': 'Installed “{name}” into {dir}. It will appear in the skills list in a new session.',
+      'notice.installedDeps': '“{name}” installed, dependencies installed too.',
+      'notice.installedDepsFailed': '“{name}” installed, but dependencies failed: {message}',
       'notice.installFailed': 'Failed to install “{name}”: {message}',
       'notice.alreadyInstalled': '“{name}” is already installed.',
       'card.expand': 'Show details',
@@ -547,6 +551,16 @@ window.__ModuleLoader__.load({
             return
           }
           settle(true, typeof body.dir === 'string' ? body.dir : '')
+          const deps = body !== null && typeof body === 'object' && body.dependencies !== null
+            && typeof body.dependencies === 'object' ? body.dependencies : null
+          if (deps !== null && deps.status === 'failed') {
+            setNotice(fill(tRef.current('notice.installedDepsFailed'), {
+              name: item.name,
+              message: typeof deps.message === 'string' && deps.message !== '' ? deps.message : 'unknown error',
+            }))
+          } else if (deps !== null && deps.status === 'installed') {
+            setNotice(fill(tRef.current('notice.installedDeps'), { name: item.name }))
+          }
         }).catch((error) => settle(false, String(error)))
       }, [installing, installed])
 
