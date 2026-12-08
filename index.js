@@ -9,6 +9,7 @@
  */
 
 import { mkdir, writeFile, stat, readdir, readFile } from 'node:fs/promises'
+import { accessSync, constants as fsConstants } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { homedir } from 'node:os'
@@ -712,9 +713,17 @@ async function runCommand(commandLine, cwd, manager) {
   const shell = process.platform === 'win32'
     ? { file: process.env.ComSpec ?? 'cmd.exe', prefix: ['/d', '/s', '/c'] }
     : { file: '/bin/sh', prefix: ['-c'] }
+  const attempts = [commandLine].concat(
+    commandLine.startsWith('python ') ? [`py${commandLine.slice('python'.length)}`] : [])
   let lastError = null
-  for (const line of [commandLine].concat(
-    commandLine.startsWith('python ') ? ['py' + commandLine.slice('python'.length)] : [])) {
+  let spawned = false
+  for (const line of attempts) {
+    const command = line.match(/^\S+/)[0]
+    if (!findOnPath(command, cwd)) {
+      lastError = Object.assign(new Error(`command not found: ${command}`), { code: 'ENOENT' })
+      continue
+    }
+    spawned = true
     try {
       await promisify(execFile)(shell.file, [...shell.prefix, line], {
         cwd,
@@ -725,13 +734,63 @@ async function runCommand(commandLine, cwd, manager) {
       return { status: 'installed', manager, message: '' }
     } catch (error) {
       lastError = error
-      if (error === null || typeof error !== 'object' || error.code !== 'ENOENT') break
+      if (failureReport(error).code !== 'missing') break
     }
   }
-  const reason = lastError !== null && typeof lastError === 'object' && typeof lastError.message === 'string'
-    ? lastError.message
-    : String(lastError)
-  return { status: 'failed', manager, message: reason.slice(0, 200) }
+  if (!spawned) return { status: 'failed', manager, code: 'missing', message: 'command not found' }
+  return { status: 'failed', manager, ...failureReport(lastError) }
+}
+
+/**
+ * Check whether a command resolves through PATH (plus PATHEXT on Windows).
+ * @param command - bare command name, no arguments.
+ * @param cwd - directory used to resolve relative PATH entries.
+ * @returns true when an executable exists.
+ */
+function findOnPath(command, cwd) {
+  const pathVar = process.env.PATH ?? ''
+  const extensions = process.platform === 'win32'
+    ? (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(ext => ext !== '')
+    : ['']
+  for (const dir of pathVar.split(path.delimiter)) {
+    const base = dir === '' ? cwd : (path.isAbsolute(dir) ? dir : path.resolve(cwd, dir))
+    for (const ext of extensions) {
+      try {
+        accessSync(path.join(base, `${command}${ext}`), fsConstants.F_OK)
+        return true
+      } catch (_notHere) {
+        /* keep scanning */
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * Classify a spawn failure so the client can show the right localized notice.
+ * @param error - the spawn error.
+ * @returns `code` (`missing` | `timeout` | `exit`) plus a short message.
+ */
+function failureReport(error) {
+  if (error !== null && typeof error === 'object') {
+    if (error.code === 'ENOENT') return { code: 'missing', message: 'command not found' }
+    if (error.killed === true || typeof error.signal === 'string') {
+      return { code: 'timeout', message: 'dependency install timed out' }
+    }
+    const exit = error.code
+    const notRecognized = typeof exit === 'number' && (
+      (process.platform === 'win32' && exit === 9009)
+      || (process.platform !== 'win32' && exit === 127))
+    if (notRecognized) return { code: 'missing', message: 'command not found' }
+    if (typeof error.message === 'string'
+      && /is not recognized as an internal or external command|不是内部或外部命令|无法将.*识别为/.test(error.message)) {
+      return { code: 'missing', message: 'command not found' }
+    }
+  }
+  const reason = error !== null && typeof error === 'object' && typeof error.message === 'string'
+    ? error.message
+    : String(error)
+  return { code: 'exit', message: reason.slice(0, 200) }
 }
 
 /**

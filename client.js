@@ -31,6 +31,10 @@ window.__ModuleLoader__.load({
     const INSTALL_ROUTE = '/dsh-skill-search/install'
     const SEARCH_DEBOUNCE_MS = 380
     const NOTICE_TIMEOUT_MS = 5000
+    /** After this long a pending install gets a "still working" notice. */
+    const INSTALL_PENDING_MS = 10000
+    /** After this long the panel stops waiting; the host may still finish. */
+    const INSTALL_CLIENT_TIMEOUT_MS = 360000
     /** Installed skill ids survive panel remounts under this localStorage key. */
     const INSTALLED_STORAGE_KEY = 'dsh.skill-search.v1.installed'
     /** Must match the host half's installed-list route (added in a later build). */
@@ -78,6 +82,11 @@ window.__ModuleLoader__.load({
       'notice.installed': '已安装「{name}」到 {dir}。新开会话后它就会出现在可用技能列表里。',
       'notice.installedDeps': '「{name}」已安装，依赖库也一并装好了。',
       'notice.installedDepsFailed': '「{name}」已安装，但依赖库安装失败：{message}',
+      'notice.installTimeout': '安装超过 {minutes} 分钟还没完成，已停止等待；技能可能仍在后台安装，重新打开面板即可看到结果。',
+      'notice.installPending': '正在安装「{name}」，依赖较多时可能需要几分钟，请稍候…',
+      'notice.installRouteMissing': '安装接口不可用（HTTP {status}）。如果刚更新过插件，请重启应用后再试。',
+      'notice.depsMissing': '「{name}」已装好，但本机找不到 {manager}，依赖库未自动安装。装好 {manager} 后可在技能目录里手动执行安装。',
+      'notice.depsTimeout': '「{name}」已装好，但依赖安装超时，可稍后在技能目录里手动执行安装。',
       'notice.installFailed': '安装「{name}」失败：{message}',
       'notice.alreadyInstalled': '「{name}」已经安装过了。',
       'card.expand': '展开详情',
@@ -125,6 +134,11 @@ window.__ModuleLoader__.load({
       'notice.installed': 'Installed “{name}” into {dir}. It will appear in the skills list in a new session.',
       'notice.installedDeps': '“{name}” installed, dependencies installed too.',
       'notice.installedDepsFailed': '“{name}” installed, but dependencies failed: {message}',
+      'notice.installTimeout': 'Install has not finished after {minutes} minutes; stopped waiting. The skill may still be installing in the background — reopen the panel to see the result.',
+      'notice.installPending': 'Installing “{name}”… dependencies may take a few minutes.',
+      'notice.installRouteMissing': 'The install route is unavailable (HTTP {status}). If the plugin was just updated, restart the app and try again.',
+      'notice.depsMissing': '“{name}” is installed, but {manager} was not found on this machine, so dependencies were not installed. Install {manager} and rerun the install in the skill folder.',
+      'notice.depsTimeout': '“{name}” is installed, but dependency install timed out. You can rerun it manually in the skill folder.',
       'notice.installFailed': 'Failed to install “{name}”: {message}',
       'notice.alreadyInstalled': '“{name}” is already installed.',
       'card.expand': 'Show details',
@@ -502,7 +516,15 @@ window.__ModuleLoader__.load({
           next.delete(item.id)
           return next
         })
-        const settle = (ok, message) => {
+        const controller = typeof AbortController === 'function' ? new AbortController() : undefined
+        let pendingTimer = undefined
+        let timeoutTimer = undefined
+        const clearTimers = () => {
+          if (pendingTimer !== undefined) clearTimeout(pendingTimer)
+          if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
+        }
+        const finish = (ok, message) => {
+          clearTimers()
           setInstalling(previous => {
             const next = new Set(previous)
             next.delete(item.id)
@@ -524,21 +546,47 @@ window.__ModuleLoader__.load({
             setNotice(fill(tRef.current('notice.installFailed'), { name: item.name, message }))
           }
         }
+        pendingTimer = setTimeout(() => {
+          setNotice(fill(tRef.current('notice.installPending'), { name: item.name }))
+        }, INSTALL_PENDING_MS)
         let url
         try {
           url = new URL(INSTALL_ROUTE, window.location.origin)
         } catch (_unresolvableRoute) {
-          settle(false, String(tRef.current('status.routeInvalid')))
+          finish(false, String(tRef.current('status.routeInvalid')))
           return
         }
+        timeoutTimer = setTimeout(() => {
+          if (controller !== undefined) controller.abort()
+          const message = fill(tRef.current('notice.installTimeout'), {
+            minutes: Math.round(INSTALL_CLIENT_TIMEOUT_MS / 60000),
+          })
+          clearTimers()
+          setInstalling(previous => {
+            const next = new Set(previous)
+            next.delete(item.id)
+            return next
+          })
+          setInstallErrors(previous => {
+            const next = new Map(previous)
+            next.set(item.id, message)
+            return next
+          })
+          setNotice(message)
+        }, INSTALL_CLIENT_TIMEOUT_MS)
         void fetch(url.toString(), {
           method: 'POST',
           headers: { accept: 'application/json', 'content-type': 'application/json' },
           body: JSON.stringify({ id: item.id }),
+          signal: controller === undefined ? undefined : controller.signal,
         }).then(async (response) => {
           const body = await response.json().catch(() => null)
+          if (response.status === 404) {
+            finish(false, fill(tRef.current('notice.installRouteMissing'), { status: String(response.status) }))
+            return
+          }
           if (response.status === 409) {
-            settle(true, '')
+            finish(true, '')
             setNotice(fill(tRef.current('notice.alreadyInstalled'), { name: item.name }))
             return
           }
@@ -547,21 +595,32 @@ window.__ModuleLoader__.load({
               && typeof body.error === 'object' && typeof body.error.message === 'string'
               ? body.error.message
               : `HTTP ${response.status}`
-            settle(false, message)
+            finish(false, message)
             return
           }
-          settle(true, typeof body.dir === 'string' ? body.dir : '')
+          finish(true, typeof body.dir === 'string' ? body.dir : '')
           const deps = body !== null && typeof body === 'object' && body.dependencies !== null
             && typeof body.dependencies === 'object' ? body.dependencies : null
           if (deps !== null && deps.status === 'failed') {
-            setNotice(fill(tRef.current('notice.installedDepsFailed'), {
-              name: item.name,
-              message: typeof deps.message === 'string' && deps.message !== '' ? deps.message : 'unknown error',
-            }))
+            const code = typeof deps.code === 'string' ? deps.code : 'exit'
+            const manager = typeof deps.manager === 'string' ? deps.manager : '?'
+            if (code === 'missing') {
+              setNotice(fill(tRef.current('notice.depsMissing'), { name: item.name, manager }))
+            } else if (code === 'timeout') {
+              setNotice(fill(tRef.current('notice.depsTimeout'), { name: item.name }))
+            } else {
+              setNotice(fill(tRef.current('notice.installedDepsFailed'), {
+                name: item.name,
+                message: typeof deps.message === 'string' && deps.message !== '' ? deps.message : 'unknown error',
+              }))
+            }
           } else if (deps !== null && deps.status === 'installed') {
             setNotice(fill(tRef.current('notice.installedDeps'), { name: item.name }))
           }
-        }).catch((error) => settle(false, String(error)))
+        }).catch((error) => {
+          if (controller !== undefined && controller.signal.aborted) return
+          finish(false, String(error))
+        }).finally(() => { clearTimeout(timeoutTimer) })
       }, [installing, installed])
 
       const visible = state.results.filter(item => filter === 'all' || item.source === filter)
