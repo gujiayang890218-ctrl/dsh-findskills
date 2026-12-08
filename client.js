@@ -27,6 +27,8 @@ window.__ModuleLoader__.load({
     const PANEL_ORDER = 20
     /** Must match the host half's registered route. */
     const SEARCH_ROUTE = '/dsh-skill-search/search'
+    /** Must match the host half's registered install route. */
+    const INSTALL_ROUTE = '/dsh-skill-search/install'
     const SEARCH_DEBOUNCE_MS = 380
     const NOTICE_TIMEOUT_MS = 5000
     /** Right Sidebar layouts persist under this localStorage prefix. */
@@ -67,6 +69,13 @@ window.__ModuleLoader__.load({
       'card.tags': '标签',
       'card.use': '选用',
       'card.useHint': '已复制「{name}」到剪贴板。技能不会自动安装——回到对话，把名字发给我（说“安装 {name}”），我来装。',
+      'card.install': '安装',
+      'card.installing': '安装中…',
+      'card.installed': '已安装到技能目录',
+      'card.installRetry': '安装失败，重试',
+      'notice.installed': '已安装「{name}」到 {dir}。新开会话后它就会出现在可用技能列表里。',
+      'notice.installFailed': '安装「{name}」失败：{message}',
+      'notice.alreadyInstalled': '「{name}」已经安装过了。',
       'card.expand': '展开详情',
       'card.collapse': '收起详情',
       'notice.inserted': '已把「{name}」写入对话输入框。',
@@ -111,6 +120,13 @@ window.__ModuleLoader__.load({
       'card.tags': 'Tags',
       'card.use': 'Use',
       'card.useHint': 'Copied “{name}” to the clipboard. Skills are not auto-installed — send the name in the chat (say “install {name}”) and the agent will install it.',
+      'card.install': 'Install',
+      'card.installing': 'Installing…',
+      'card.installed': 'Installed to the skills directory',
+      'card.installRetry': 'Failed, retry',
+      'notice.installed': 'Installed “{name}” into {dir}. It will appear in the skills list in a new session.',
+      'notice.installFailed': 'Failed to install “{name}”: {message}',
+      'notice.alreadyInstalled': '“{name}” is already installed.',
       'card.expand': 'Show details',
       'card.collapse': 'Hide details',
       'notice.inserted': 'Wrote “{name}” into the conversation input.',
@@ -157,9 +173,15 @@ window.__ModuleLoader__.load({
 .dsh-skill-search-value{min-width:0;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;white-space:pre-wrap}
 .dsh-skill-search-tags{display:flex;flex-wrap:wrap;gap:4px}
 .dsh-skill-search-tag{padding:0 6px;color:var(--dsw-alias-label-tertiary);background:var(--dsw-alias-bg-layer-1);border-radius:999px;font-size:var(--dsw-font-xxxs-11,11px);line-height:16px}
-.dsh-skill-search-use{align-self:flex-start;margin-top:2px;padding:4px 14px;font:inherit;font-weight:600;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-label-quaternary);border-radius:var(--dsw-radius-sm,8px);cursor:pointer}
+.dsh-skill-search-use{padding:4px 14px;font:inherit;font-weight:600;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-label-quaternary);border-radius:var(--dsw-radius-sm,8px);cursor:pointer}
 .dsh-skill-search-use:hover{background:var(--dsw-alias-interactive-bg-hover)}
-.dsh-skill-search-used{margin:4px 0 0;padding:6px 10px;font-size:var(--dsw-font-xxs-12,12px);line-height:1.5;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-left:3px solid var(--dsw-alias-label-secondary);border-radius:var(--dsw-radius-sm,8px)}
+.dsh-skill-search-used{margin:0;padding:6px 10px;font-size:var(--dsw-font-xxs-12,12px);line-height:1.5;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-left:3px solid var(--dsw-alias-label-secondary);border-radius:var(--dsw-radius-sm,8px)}
+.dsh-skill-search-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:2px}
+.dsh-skill-search-install{padding:4px 14px;font:inherit;font-weight:600;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm,8px);cursor:pointer}
+.dsh-skill-search-install:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-skill-search-install:disabled{cursor:default;color:var(--dsw-alias-label-quaternary)}
+.dsh-skill-search-installed{margin:0;padding:6px 10px;font-size:var(--dsw-font-xxs-12,12px);color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-left:3px solid var(--dsw-alias-state-success-primary);border-radius:var(--dsw-radius-sm,8px)}
+.dsh-skill-search-install-error{margin:4px 0 0;font-size:var(--dsw-font-xxs-12,12px);color:var(--dsw-alias-state-error-primary)}
 `
 
     /** Guide glyph drawn beside the guide entry's title. */
@@ -301,7 +323,10 @@ window.__ModuleLoader__.load({
 
     /** One skill card: collapsed summary plus, when open, its detail area. */
     function SkillCard(props) {
-      const { t, item, open, onToggle, onUse, used } = props
+      const {
+        t, item, open, onToggle, onUse, used,
+        onInstall, installing, installed, installError,
+      } = props
       const label = sourceLabel(t, item.source)
       const tags = Array.isArray(item.tags) ? item.tags : []
       const downloadTitle = item.downloadsMetric === 'stars'
@@ -345,13 +370,28 @@ window.__ModuleLoader__.load({
                 key: `${tag}:${index}`,
               }, tag))),
           ),
-          used === true
-            ? h('p', { className: 'dsh-skill-search-used', role: 'status' },
-              fill(t('card.useHint'), { name: item.name }))
-            : h('button', {
-              type: 'button', className: 'dsh-skill-search-use',
-              onClick: () => onUse(item),
-            }, t('card.use')),
+          h('div', { className: 'dsh-skill-search-actions' },
+            used === true
+              ? h('p', { className: 'dsh-skill-search-used', role: 'status' },
+                fill(t('card.useHint'), { name: item.name }))
+              : h('button', {
+                type: 'button', className: 'dsh-skill-search-use',
+                onClick: () => onUse(item),
+              }, t('card.use')),
+            installed === true
+              ? h('p', { className: 'dsh-skill-search-installed', role: 'status' }, t('card.installed'))
+              : h('button', {
+                type: 'button', className: 'dsh-skill-search-install',
+                disabled: installing === true,
+                onClick: () => onInstall(item),
+              }, installing === true
+                ? t('card.installing')
+                : (installError === undefined ? t('card.install') : t('card.installRetry'))),
+          ),
+          installError === undefined ? null : h('p', {
+            className: 'dsh-skill-search-install-error',
+            role: 'status',
+          }, installError),
         ) : null,
       )
     }
@@ -364,6 +404,9 @@ window.__ModuleLoader__.load({
       const [filter, setFilter] = React.useState('all')
       const [openId, setOpenId] = React.useState(null)
       const [used, setUsed] = React.useState(() => new Set())
+      const [installing, setInstalling] = React.useState(() => new Set())
+      const [installed, setInstalled] = React.useState(() => new Set())
+      const [installErrors, setInstallErrors] = React.useState(() => new Map())
       const [notice, setNotice] = React.useState(null)
       const [state, setState] = React.useState({ status: 'idle', results: [], errors: [], query: '', message: '' })
       const requestSeq = React.useRef(0)
@@ -481,6 +524,70 @@ window.__ModuleLoader__.load({
         })
       }, [inputActions])
 
+      const install = React.useCallback((item) => {
+        if (installing.has(item.id) || installed.has(item.id)) return
+        setInstalling(previous => {
+          const next = new Set(previous)
+          next.add(item.id)
+          return next
+        })
+        setInstallErrors(previous => {
+          const next = new Map(previous)
+          next.delete(item.id)
+          return next
+        })
+        const settle = (ok, message) => {
+          setInstalling(previous => {
+            const next = new Set(previous)
+            next.delete(item.id)
+            return next
+          })
+          if (ok) {
+            setInstalled(previous => {
+              const next = new Set(previous)
+              next.add(item.id)
+              return next
+            })
+            setNotice(fill(tRef.current('notice.installed'), { name: item.name, dir: message }))
+          } else {
+            setInstallErrors(previous => {
+              const next = new Map(previous)
+              next.set(item.id, message)
+              return next
+            })
+            setNotice(fill(tRef.current('notice.installFailed'), { name: item.name, message }))
+          }
+        }
+        let url
+        try {
+          url = new URL(INSTALL_ROUTE, window.location.origin)
+        } catch (_unresolvableRoute) {
+          settle(false, String(tRef.current('status.routeInvalid')))
+          return
+        }
+        void fetch(url.toString(), {
+          method: 'POST',
+          headers: { accept: 'application/json', 'content-type': 'application/json' },
+          body: JSON.stringify({ id: item.id }),
+        }).then(async (response) => {
+          const body = await response.json().catch(() => null)
+          if (response.status === 409) {
+            settle(true, '')
+            setNotice(fill(tRef.current('notice.alreadyInstalled'), { name: item.name }))
+            return
+          }
+          if (!response.ok || body === null || body.ok !== true) {
+            const message = body !== null && typeof body === 'object' && body.error !== null
+              && typeof body.error === 'object' && typeof body.error.message === 'string'
+              ? body.error.message
+              : `HTTP ${response.status}`
+            settle(false, message)
+            return
+          }
+          settle(true, typeof body.dir === 'string' ? body.dir : '')
+        }).catch((error) => settle(false, String(error)))
+      }, [installing, installed])
+
       const visible = state.results.filter(item => filter === 'all' || item.source === filter)
       const counts = { all: state.results.length, clawhub: 0, github: 0 }
       for (const item of state.results) {
@@ -557,6 +664,10 @@ window.__ModuleLoader__.load({
             onToggle: () => setOpenId(current => current === item.id ? null : item.id),
             onUse: use,
             used: used.has(item.id),
+            onInstall: install,
+            installing: installing.has(item.id),
+            installed: installed.has(item.id),
+            installError: installErrors.get(item.id),
           })),
         ),
       )

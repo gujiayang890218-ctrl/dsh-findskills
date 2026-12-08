@@ -8,6 +8,10 @@
  * there. It keeps no state beyond a short-lived response cache.
  */
 
+import { mkdir, writeFile, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import path from 'node:path'
+
 /** Cordis identity for this plugin. */
 export const name = 'skill-search'
 
@@ -19,6 +23,18 @@ const MIRROR_ENDPOINT = 'https://skills.volces.com/api/v1/search'
 
 /** GitHub's public repository search and contents API. */
 const GITHUB_API = 'https://api.github.com'
+
+/** ClawHub backend that serves skill file listings and contents. */
+const SKILLHUB_API = 'https://api.skillhub.cn/api/v1'
+
+/** Same-origin route the client half calls to install a skill. */
+const INSTALL_ROUTE = '/dsh-skill-search/install'
+
+/** Installation limits: one pass may not flood the disk or stall for hours. */
+const INSTALL_FILE_LIMIT = 300
+const INSTALL_FILE_BYTES = 512 * 1024
+const INSTALL_TOTAL_BYTES = 24 * 1024 * 1024
+const INSTALL_TIMEOUT_MS = 30000
 
 /** Per-source result caps; the panel renders one list of cards. */
 const MIRROR_RESULT_LIMIT = 12
@@ -56,6 +72,10 @@ export function apply(ctx) {
   ctx.effect(
     () => ctx.webServer.register({ kind: 'exact', path: ROUTE, resource: createSearchResource() }),
     'dsh-skill-search: search route',
+  )
+  ctx.effect(
+    () => ctx.webServer.register({ kind: 'exact', path: INSTALL_ROUTE, resource: createInstallResource() }),
+    'dsh-skill-search: install route',
   )
 }
 
@@ -352,4 +372,231 @@ function jsonResponse(status, body) {
       'cache-control': 'no-store',
     },
   })
+}
+
+/* --------------------------------------------------------------------- */
+/* One-click install: download a skill's files and write them under the  */
+/* per-user DSH skills directory, the way the SkillHub installer does.   */
+/* --------------------------------------------------------------------- */
+
+/** Raised when the target skill directory already exists on disk. */
+class AlreadyInstalledError extends Error {}
+
+/**
+ * Resolve the per-user DSH skills directory this install writes into.
+ * @returns an absolute directory path.
+ */
+function skillsDirectory() {
+  return path.join(homedir(), '.dsh', 'skills')
+}
+
+/** Build the install route's `resource` handler. */
+function createInstallResource() {
+  return async (request) => {
+    if (!isSameOrigin(request)) {
+      return jsonResponse(403, { error: { code: 'forbidden', message: 'Cross-origin requests are not accepted.' } })
+    }
+    if (request.method !== 'POST') {
+      return jsonResponse(405, { error: { code: 'method_not_allowed', message: 'Send a POST request.' } })
+    }
+    let body
+    try {
+      body = await request.json()
+    } catch (_unparsableBody) {
+      return jsonResponse(400, { error: { code: 'invalid_body', message: 'The request body could not be read.' } })
+    }
+    const id = body !== null && typeof body === 'object' && typeof body.id === 'string' ? body.id.trim() : ''
+    if (id.startsWith('clawhub:')) {
+      const slug = sanitizeDirName(id.slice('clawhub:'.length))
+      if (slug === null || slug === '') {
+        return jsonResponse(400, { error: { code: 'invalid_id', message: 'The skill id is not usable.' } })
+      }
+      return await installFromMirror(slug)
+    }
+    if (id.startsWith('github:')) {
+      const fullName = id.slice('github:'.length)
+      const slash = fullName.indexOf('/')
+      if (slash <= 0 || slash === fullName.length - 1 || fullName.indexOf('/', slash + 1) !== -1) {
+        return jsonResponse(400, { error: { code: 'invalid_id', message: 'The repository must be written owner/name.' } })
+      }
+      const owner = fullName.slice(0, slash)
+      const repo = fullName.slice(slash + 1)
+      if (sanitizeDirName(owner) === null || sanitizeDirName(repo) === null) {
+        return jsonResponse(400, { error: { code: 'invalid_id', message: 'The repository id is not usable.' } })
+      }
+      return await installFromGitHub(owner, repo)
+    }
+    return jsonResponse(400, { error: { code: 'unsupported_source', message: 'Only clawhub: and github: ids can be installed.' } })
+  }
+}
+
+/**
+ * Download every file of a mirror skill and write it into the skills directory.
+ * @param slug - mirror skill slug.
+ * @returns the route response.
+ */
+async function installFromMirror(slug) {
+  try {
+    const listing = await fetchJson(`${SKILLHUB_API}/skills/${encodeURIComponent(slug)}/files`, MIRROR_HEADERS)
+    const files = listing !== null && typeof listing === 'object' && Array.isArray(listing.files) ? listing.files : null
+    if (files === null || files.length === 0) throw new Error('upstream listed no files for this skill')
+    if (files.length > INSTALL_FILE_LIMIT) throw new Error(`skill lists ${files.length} files (limit ${INSTALL_FILE_LIMIT})`)
+    let total = 0
+    const entries = []
+    for (const record of files) {
+      const rel = record !== null && typeof record === 'object' && typeof record.path === 'string' ? record.path : ''
+      const size = record !== null && typeof record === 'object' && typeof record.size === 'number' ? record.size : 0
+      const safe = safeRelative(rel)
+      if (safe === null) throw new Error(`upstream listed an unsafe file path: ${rel.slice(0, 80)}`)
+      if (size > INSTALL_FILE_BYTES) throw new Error(`file ${rel} is too large (${size} bytes)`)
+      total += size
+      if (total > INSTALL_TOTAL_BYTES) throw new Error('skill is too large to install')
+      const fileQuery = new URLSearchParams({ path: rel })
+      const bytes = await fetchBytes(`${SKILLHUB_API}/skills/${encodeURIComponent(slug)}/file?${fileQuery.toString()}`, MIRROR_HEADERS)
+      entries.push({ rel: safe, bytes })
+    }
+    const detail = await fetchJson(`${SKILLHUB_API}/skills/${encodeURIComponent(slug)}`, MIRROR_HEADERS).catch(() => null)
+    const metaContent = detail !== null && typeof detail === 'object' && detail.metaContent !== null
+      && typeof detail.metaContent === 'object' ? detail.metaContent : null
+    const displayName = metaContent !== null && typeof metaContent.displayName === 'string' && metaContent.displayName.trim() !== ''
+      ? metaContent.displayName.trim() : slug
+    const target = await writeSkillDir(slug, entries)
+    const installedAt = Date.now()
+    await writeFile(path.join(target, '_meta.json'), `${JSON.stringify({ slug, installedAt, source: 'skillhub' }, null, 2)}\n`)
+    await writeFile(path.join(target, '_skillhub_meta.json'), `${JSON.stringify({ slug, name: displayName, installedAt, source: 'skillhub' }, null, 2)}\n`)
+    return jsonResponse(200, { ok: true, source: 'clawhub', name: slug, dir: target, files: entries.length })
+  } catch (error) {
+    if (error instanceof AlreadyInstalledError) {
+      return jsonResponse(409, { error: { code: 'already_installed', message: error.message } })
+    }
+    return jsonResponse(502, { error: { code: 'install_failed', message: describeError(error) } })
+  }
+}
+
+/**
+ * Download a repository's files and write them into the skills directory.
+ * @param owner - repository owner.
+ * @param repo - repository name.
+ * @returns the route response.
+ */
+async function installFromGitHub(owner, repo) {
+  try {
+    const repository = await fetchJson(`${GITHUB_API}/repos/${owner}/${repo}`, GITHUB_HEADERS)
+    const branch = repository !== null && typeof repository === 'object' && typeof repository.default_branch === 'string'
+      ? repository.default_branch : null
+    if (branch === null) throw new Error('upstream repository has no default branch')
+    const treeBody = await fetchJson(`${GITHUB_API}/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`, GITHUB_HEADERS)
+    const blobs = treeBody !== null && typeof treeBody === 'object' && Array.isArray(treeBody.tree)
+      ? treeBody.tree.filter(entry => entry !== null && typeof entry === 'object'
+        && entry.type === 'blob' && typeof entry.path === 'string'
+        && (typeof entry.size !== 'number' || entry.size <= INSTALL_FILE_BYTES))
+      : []
+    if (blobs.length === 0) throw new Error('repository tree lists no files')
+    if (blobs.length > INSTALL_FILE_LIMIT) throw new Error(`repository has ${blobs.length} files (limit ${INSTALL_FILE_LIMIT})`)
+    if (!blobs.some(entry => entry.path === 'SKILL.md')) throw new Error('repository has no SKILL.md at its root')
+    const chosen = blobs.filter(entry =>
+      !entry.path.startsWith('.github/') && !entry.path.startsWith('.git/')
+      && !entry.path.includes('/node_modules/') && !entry.path.includes('/.git/'))
+    const rawBase = `https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(branch)}`
+    const entries = []
+    for (const entry of chosen) {
+      const rel = safeRelative(entry.path)
+      if (rel === null) throw new Error(`repository contains an unsafe file path: ${entry.path.slice(0, 80)}`)
+      const rawUrl = `${rawBase}/${entry.path.split('/').map(encodeURIComponent).join('/')}`
+      const bytes = await fetchBytes(rawUrl, GITHUB_HEADERS)
+      entries.push({ rel, bytes })
+    }
+    const skillBytes = await fetchBytes(`${rawBase}/SKILL.md`, GITHUB_HEADERS)
+    const dirName = toDirName(readFrontmatter(skillBytes.toString('utf8')).name ?? repo)
+    const target = await writeSkillDir(dirName, entries)
+    const installedAt = Date.now()
+    await writeFile(path.join(target, '_meta.json'), `${JSON.stringify({ source: 'github', owner, repo, branch, installedAt }, null, 2)}\n`)
+    return jsonResponse(200, { ok: true, source: 'github', name: dirName, dir: target, files: entries.length })
+  } catch (error) {
+    if (error instanceof AlreadyInstalledError) {
+      return jsonResponse(409, { error: { code: 'already_installed', message: error.message } })
+    }
+    return jsonResponse(502, { error: { code: 'install_failed', message: describeError(error) } })
+  }
+}
+
+/**
+ * Write downloaded files under a fresh skill directory, failing when the
+ * directory already exists so an install never clobbers the user's files.
+ * @param name - directory name.
+ * @param entries - relative path plus bytes pairs.
+ * @returns the absolute target directory.
+ */
+async function writeSkillDir(name, entries) {
+  const target = path.join(skillsDirectory(), name)
+  try {
+    const existing = await stat(target)
+    if (existing !== undefined) throw new AlreadyInstalledError(`Skill directory already exists: ${target}`)
+  } catch (error) {
+    if (error instanceof AlreadyInstalledError) throw error
+    if (error === null || typeof error !== 'object' || error.code !== 'ENOENT') throw error
+  }
+  for (const entry of entries) {
+    const destination = path.join(target, entry.rel)
+    await mkdir(path.dirname(destination), { recursive: true })
+    await writeFile(destination, entry.bytes)
+  }
+  return target
+}
+
+/**
+ * Validate a name against the directory naming rules.
+ * @param value - candidate id part.
+ * @returns the normalized name, or null when unusable.
+ */
+function sanitizeDirName(value) {
+  if (typeof value !== 'string') return null
+  const coerced = value.trim().toLowerCase()
+  return /^[a-z0-9][a-z0-9-]{0,63}$/u.test(coerced) ? coerced : null
+}
+
+/**
+ * Coerce arbitrary text into a directory name.
+ * @param value - candidate text.
+ * @returns a filesystem-safe name.
+ */
+function toDirName(value) {
+  const coerced = String(value).toLowerCase().replace(/[^a-z0-9-]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 64)
+  return coerced === '' ? 'skill' : coerced
+}
+
+/**
+ * Map an upstream relative file path onto a safe local relative path.
+ * @param rel - upstream path with forward slashes.
+ * @returns a platform-separated relative path, or null when unsafe.
+ */
+function safeRelative(rel) {
+  if (typeof rel !== 'string' || rel === '') return null
+  const normalized = rel.replace(/\\/gu, '/')
+  if (normalized.startsWith('/') || /^[A-Za-z]:/u.test(normalized)) return null
+  const parts = normalized.split('/').filter(part => part !== '')
+  if (parts.length === 0) return null
+  if (parts.some(part => part === '..' || part === '.' || part.includes(':') || part.includes('\0'))) return null
+  return parts.join(path.sep)
+}
+
+/**
+ * Fetch raw bytes with a timeout.
+ * @param url - absolute request URL.
+ * @param headers - request headers.
+ * @returns the response body as a buffer.
+ */
+async function fetchBytes(url, headers) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), INSTALL_TIMEOUT_MS)
+  try {
+    const response = await fetch(url, { headers, redirect: 'follow', signal: controller.signal })
+    if (!response.ok) throw new Error(`upstream HTTP ${response.status} for ${url.slice(0, 100)}`)
+    return Buffer.from(await response.arrayBuffer())
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error(`request timed out after ${INSTALL_TIMEOUT_MS} ms`)
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
 }
