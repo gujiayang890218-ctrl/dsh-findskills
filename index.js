@@ -13,7 +13,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 
 /** Cordis identity for this plugin. */
-export const name = 'skill-search'
+export const name = 'dsh-findskills'
 
 /** Same-origin route the client half calls. */
 const ROUTE = '/dsh-skill-search/search'
@@ -74,7 +74,7 @@ export function apply(ctx) {
     'dsh-skill-search: search route',
   )
   ctx.effect(
-    () => ctx.webServer.register({ kind: 'exact', path: INSTALL_ROUTE, resource: createInstallResource() }),
+    () => ctx.webServer.register({ kind: 'exact', path: INSTALL_ROUTE, handler: createInstallHandler() }),
     'dsh-skill-search: install route',
   )
 }
@@ -390,44 +390,121 @@ function skillsDirectory() {
   return path.join(homedir(), '.dsh', 'skills')
 }
 
-/** Build the install route's `resource` handler. */
-function createInstallResource() {
-  return async (request) => {
-    if (!isSameOrigin(request)) {
-      return jsonResponse(403, { error: { code: 'forbidden', message: 'Cross-origin requests are not accepted.' } })
+/** Build the install route's node:http `handler`. */
+function createInstallHandler() {
+  return async (req, res) => {
+    const origin = req.headers.origin
+    if (origin !== undefined && origin !== '') {
+      const host = req.headers.host
+      let accepted = false
+      try {
+        accepted = new URL(origin).host === host
+      } catch (_invalidOrigin) {
+        accepted = false
+      }
+      if (!accepted) {
+        await writeHttpResponse(res, jsonResponse(403, { error: { code: 'forbidden', message: 'Cross-origin requests are not accepted.' } }))
+        return
+      }
     }
-    if (request.method !== 'POST') {
-      return jsonResponse(405, { error: { code: 'method_not_allowed', message: 'Send a POST request.' } })
+    if (req.method !== 'POST') {
+      await writeHttpResponse(res, jsonResponse(405, { error: { code: 'method_not_allowed', message: 'Send a POST request.' } }))
+      return
+    }
+    let text
+    try {
+      text = await readRequestBody(req, INSTALL_BODY_BYTES)
+    } catch (_unreadableBody) {
+      await writeHttpResponse(res, jsonResponse(400, { error: { code: 'invalid_body', message: 'The request body could not be read.' } }))
+      return
     }
     let body
     try {
-      body = await request.json()
+      body = JSON.parse(text)
     } catch (_unparsableBody) {
-      return jsonResponse(400, { error: { code: 'invalid_body', message: 'The request body could not be read.' } })
+      await writeHttpResponse(res, jsonResponse(400, { error: { code: 'invalid_body', message: 'The request body could not be read.' } }))
+      return
     }
     const id = body !== null && typeof body === 'object' && typeof body.id === 'string' ? body.id.trim() : ''
     if (id.startsWith('clawhub:')) {
       const slug = sanitizeDirName(id.slice('clawhub:'.length))
       if (slug === null || slug === '') {
-        return jsonResponse(400, { error: { code: 'invalid_id', message: 'The skill id is not usable.' } })
+        await writeHttpResponse(res, jsonResponse(400, { error: { code: 'invalid_id', message: 'The skill id is not usable.' } }))
+        return
       }
-      return await installFromMirror(slug)
+      await writeHttpResponse(res, await installFromMirror(slug))
+      return
     }
     if (id.startsWith('github:')) {
       const fullName = id.slice('github:'.length)
       const slash = fullName.indexOf('/')
       if (slash <= 0 || slash === fullName.length - 1 || fullName.indexOf('/', slash + 1) !== -1) {
-        return jsonResponse(400, { error: { code: 'invalid_id', message: 'The repository must be written owner/name.' } })
+        await writeHttpResponse(res, jsonResponse(400, { error: { code: 'invalid_id', message: 'The repository must be written owner/name.' } }))
+        return
       }
       const owner = fullName.slice(0, slash)
       const repo = fullName.slice(slash + 1)
       if (sanitizeDirName(owner) === null || sanitizeDirName(repo) === null) {
-        return jsonResponse(400, { error: { code: 'invalid_id', message: 'The repository id is not usable.' } })
+        await writeHttpResponse(res, jsonResponse(400, { error: { code: 'invalid_id', message: 'The repository id is not usable.' } }))
+        return
       }
-      return await installFromGitHub(owner, repo)
+      await writeHttpResponse(res, await installFromGitHub(owner, repo))
+      return
     }
-    return jsonResponse(400, { error: { code: 'unsupported_source', message: 'Only clawhub: and github: ids can be installed.' } })
+    await writeHttpResponse(res, jsonResponse(400, { error: { code: 'unsupported_source', message: 'Only clawhub: and github: ids can be installed.' } }))
   }
+}
+
+/** Maximum bytes accepted in one install request body. */
+const INSTALL_BODY_BYTES = 64 * 1024
+
+/**
+ * Read a node:http request body, bounded.
+ * @param req - the IncomingMessage.
+ * @param limit - maximum bytes.
+ * @returns the body text.
+ */
+function readRequestBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let total = 0
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      resolve(Buffer.concat(chunks).toString('utf8'))
+    }
+    const fail = (error) => {
+      if (settled) return
+      settled = true
+      reject(error)
+    }
+    req.on('data', (chunk) => {
+      total += chunk.length
+      if (total > limit) {
+        fail(new Error('request body too large'))
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', finish)
+    req.on('error', fail)
+  })
+}
+
+/**
+ * Write a Fetch Response onto a node:http ServerResponse.
+ * @param res - the ServerResponse.
+ * @param response - the Fetch Response.
+ */
+async function writeHttpResponse(res, response) {
+  const headers = {}
+  response.headers.forEach((value, key) => {
+    headers[key] = value
+  })
+  res.writeHead(response.status, headers)
+  const body = await response.text()
+  res.end(body)
 }
 
 /**
